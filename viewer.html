@@ -22,6 +22,7 @@ button.on{background:var(--ink);color:#fff}
 #info h2{font-size:1.3rem;margin:2px 0 8px}
 #info p{color:var(--dim);line-height:1.45;margin-bottom:8px}
 .pill{display:inline-block;border-radius:999px;padding:3px 12px;font-weight:800;font-size:.8rem;margin:0 6px 8px 0}
+.pl{display:block;width:100%;text-align:left;padding:4px 8px;margin:1px 0;font-weight:600;font-size:.8rem;background:transparent;border-radius:8px}.pl:hover{background:#eef4f1}.pl.sel{background:#dfe8e4;color:#2f9a5a}
 #sev{display:none;margin-top:6px}
 #sev input{width:100%}
 #drop{position:fixed;inset:0;display:none;place-items:center;background:#23343ccc;color:#fff;font-size:1.4rem;font-weight:800;z-index:9}
@@ -33,12 +34,12 @@ button.on{background:var(--ink);color:#fff}
 <body>
 <div id="view"></div>
 <div id="top" class="card"><b>Viewer</b>
-  <button id="bLayers">Layers</button><button id="bXray">X-ray</button><button id="bHome">Reset</button>
+  <button id="bLayers">Layers</button><button id="bXray">X-ray</button><button id="bIso">Isolate</button><button id="bAll">Show all</button><button id="bHome">Reset</button>
   <button id="bFile">Open GLB</button><input id="file" type="file" accept=".glb,.gltf" hidden>
 </div>
 <div id="layers" class="card"></div>
 <div id="info" class="card"></div>
-<div id="hint">Drag to rotate · scroll to zoom · click a part · drop a .glb here</div>
+<div id="hint">Drag to rotate · scroll to zoom · click a part · double-click to isolate · Esc shows all · drop a .glb here</div>
 <div id="drop">Drop the .glb file</div>
 
 <!-- Content for each part, by its name in Blender. Edit this, or load ?data=content.json -->
@@ -99,6 +100,7 @@ function info(name) { return C.parts?.[name] || C.parts?.[name.replace(/[._]\d+$
 
 function load(url) {
   loader.load(url, (g) => {
+    isolated = null; selected = null; $('info').style.display = 'none'; $('bIso').classList.remove('on');
     if (model) scene.remove(model);
     model = g.scene; scene.add(model); parts = [];
     model.traverse((o) => {
@@ -125,7 +127,29 @@ function frame() {
 function buildLayers() {
   const groups = [...new Set(parts.map((p) => p.userData.group))].sort();
   $('layers').innerHTML = '<h3>Layers</h3>' + groups.map((g) => `<label><input type="checkbox" checked data-g="${g}"> ${g}</label>`).join('');
-  $('layers').querySelectorAll('input').forEach((i) => i.onchange = () => parts.forEach((p) => { if (p.userData.group === i.dataset.g) p.visible = i.checked; }));
+  $('layers').querySelectorAll('input').forEach((i) => i.onchange = () => { isolated = null; $('bIso').classList.remove('on'); parts.forEach((p) => { if (p.userData.group === i.dataset.g) p.visible = i.checked; }); });
+  $('layers').insertAdjacentHTML('beforeend', `<h3 style="margin-top:12px">Parts (${parts.length})</h3>` + parts.map((p, i) => `<button class="pl" data-i="${i}" title="Click: select · Double-click: isolate">${p.userData.name}</button>`).join(''));
+  $('layers').querySelectorAll('.pl').forEach((b) => { b.onclick = () => { const m = parts[+b.dataset.i]; if (!m.visible) showAll(); select(m); if (isolated) isolate(m); else focus(m); }; b.ondblclick = () => { const m = parts[+b.dataset.i]; select(m); isolate(m); }; });
+  console.table(parts.map((p) => ({ name: p.userData.name, group: p.userData.group, vertices: p.geometry.attributes.position.count })));
+}
+
+/* ---------- isolate: show one part only ---------- */
+let isolated = null;
+function layerOn(p) { const i = $('layers').querySelector(`input[data-g="${p.userData.group}"]`); return !i || i.checked; }
+function focus(mesh) {
+  const b = new THREE.Box3().setFromObject(mesh), c = b.getCenter(new THREE.Vector3()), s = b.getSize(new THREE.Vector3()).length() || 1;
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  controls.target.copy(c); camera.position.copy(c).add(dir.multiplyScalar(s * 1.8));
+  camera.near = Math.max(s / 500, 0.0005); camera.updateProjectionMatrix();
+}
+function isolate(mesh) {
+  if (!mesh) return;
+  isolated = mesh; parts.forEach((p) => p.visible = p === mesh);
+  $('bIso').classList.add('on'); focus(mesh);
+}
+function showAll() {
+  isolated = null; parts.forEach((p) => p.visible = layerOn(p));
+  $('bIso').classList.remove('on'); if (model) frame();
 }
 
 /* ---------- lesion colour by intensity (0-3) ---------- */
@@ -159,6 +183,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 function select(mesh) {
   if (selected) selected.material.emissive?.set(selected.userData.level != null ? new THREE.Color(LEVELS[selected.userData.level][1]).multiplyScalar(0.25) : 0x000000);
   selected = mesh;
+  document.querySelectorAll('.pl').forEach((b) => b.classList.toggle('sel', parts[+b.dataset.i] === mesh));
   if (!mesh) { $('info').style.display = 'none'; return; }
   mesh.material.emissive?.set('#2a6f9e');
   const n = mesh.userData.name, it = info(n) || { title: n.replace(/^[a-z]+_/i, '').replace(/[_.]/g, ' '), text: '' };
@@ -194,6 +219,14 @@ function updatePins() {
 /* ---------- buttons, file open, drag and drop ---------- */
 $('bLayers').onclick = () => $('layers').classList.toggle('open');
 $('bXray').onclick = () => setXray(!xray);
+$('bIso').onclick = () => { if (isolated) showAll(); else if (selected) isolate(selected); else { $('hint').textContent = 'Click a part first, then press Isolate'; setTimeout(() => $('hint').textContent = 'Drag to rotate · scroll to zoom · click a part · double-click to isolate · Esc shows all', 2500); } };
+$('bAll').onclick = () => showAll();
+renderer.domElement.addEventListener('dblclick', (e) => {
+  ptr.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(parts.filter((p) => p.visible), false)[0];
+  if (hit) { select(hit.object); isolate(hit.object); }
+});
+addEventListener('keydown', (e) => { if (e.key === 'Escape') showAll(); else if (e.key.toLowerCase() === 'i') $('bIso').click(); });
 $('bHome').onclick = () => { if (home) { camera.position.copy(home.p); controls.target.copy(home.t); } select(null); };
 $('bFile').onclick = () => $('file').click();
 $('file').onchange = (e) => e.target.files[0] && load(URL.createObjectURL(e.target.files[0]));
